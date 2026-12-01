@@ -943,18 +943,6 @@ document.querySelectorAll("#themeSeg button").forEach(b => b.addEventListener("c
   slideTheme = b.dataset.theme;
   document.querySelectorAll("#themeSeg button").forEach(x => x.classList.toggle("active", x === b));
 }));
-
-// ---- Text to send along with the file: date + the songs that were added (no default sections) ----
-function buildShareText(dateStr) {
-  const labels = new Map(getCatalog().map(c => [c.key, c.label]));
-  const songs = selected.filter(k => k.startsWith("song:")).map(k => labels.get(k) || k.slice(5));
-  // Greeting depends on the day the message is sent: Sunday = 今日, Saturday = 明日, Monday–Friday = 今週
-  const day = new Date().getDay();
-  const when = day === 0 ? "今日の" : day === 6 ? "明日の" : "今週の";
-  const lines = [`${when}賛美よろしくお願いします🙏`, "この曲を考えています！"];
-  if (songs.length) lines.push("", ...songs.map((n, i) => `${i + 1}. ${n}`));
-  return lines.join("\n");
-}
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); }
   catch (e) {
