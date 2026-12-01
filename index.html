@@ -982,10 +982,19 @@ function saveFile(file) {
 document.getElementById("saveBtn").addEventListener("click", () => { if (lastFile) saveFile(lastFile); });
 document.getElementById("shareBtn").addEventListener("click", async () => {
   if (!lastFile) return;
-  try { await navigator.share({ files: [lastFile], title: lastFile.name, text: lastText }); }
-  catch (err) { if (err.name !== "AbortError") { exportStatus.className = "status err"; setStatus(exportStatus, "shareFail"); } }
+  try {
+    await navigator.share({
+      files: [lastFile],
+      title: lastFile.name
+    });
+  }
+  catch (err) {
+    if (err.name !== "AbortError") {
+      exportStatus.className = "status err";
+      setStatus(exportStatus, "shareFail");
+    }
+  }
 });
-
 // ---- Lyrics sheet (Word): the lyrics of the chosen songs only, with furigana, ready to print ----
 const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const KANJI_RUN = /[\u3400-\u9FFF々〆]+/g;
