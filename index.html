@@ -871,7 +871,7 @@ function layoutLyricBoxes(paras, sz0, frame, fgHex, startId) {
   const lineEm = segs => segs.reduce((a, g) => a + emOf(g.t), 0);
   const frameW = frame.cx / EMU, frameH = frame.cy / EMU;
   const base = sz0 || 24;                 // the Word file's own font size, in points
-  const AUTO_LINE = 1.3;                  // Japanese text: height of one single-spaced line, as a multiple of the font size
+  const AUTO_LINE = 1.75;                 // one single-spaced Japanese line as a multiple of the font size (matched to PowerPoint's rendering of the master)
 
   // Line heights and gaps in the Word file's own units (points), taken from its spacing settings
   const sp = paras.map(segs => segs.sp || { before: 0, after: 0, line: null, rule: "auto" });
