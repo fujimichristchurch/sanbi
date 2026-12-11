@@ -186,20 +186,23 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         <button type="button" data-theme="default" class="active" data-i18n="themeDefault">White text on black</button>
         <button type="button" data-theme="inverted" data-i18n="themeInverted">Black text on white</button>
       </div>
-      <label class="small" data-i18n="lyricMode" style="margin-top:14px;">Lyric pictures</label>
-      <div class="seg" id="modeSeg">
-        <button type="button" data-mode="original" class="active" data-i18n="modeOriginal">Original (PowerPoint)</button>
-        <button type="button" data-mode="text" data-i18n="modeText">Editable text (Keynote, Google Slides)</button>
-      </div>
     </div>
   </details>
 
+  <div class="step" id="appStep" style="display:none;">
+    <h2><span class="left"><span class="num">4</span> <span data-i18n="application">Application</span></span></h2>
+    <div class="seg" id="modeSeg">
+      <button type="button" data-mode="original" class="active" data-i18n="appPowerPoint">PowerPoint</button>
+      <button type="button" data-mode="text" data-i18n="appUniversal">Universal</button>
+    </div>
+  </div>
+
   <div class="step" id="exportStep" style="display:none;">
-    <h2><span class="left"><span class="num">4</span> <span data-i18n="export">Export</span></span></h2>
+    <h2><span class="left"><span class="num">5</span> <span data-i18n="export">Export</span></span></h2>
     <br/>
     <input class="filename" id="filename" placeholder="Output file name" data-i18n-ph="filenamePh" />
     <button class="export-btn" id="exportBtn" disabled>Add at least one item to export</button>
-    <button class="export-btn secondary" id="lyricsBtn" style="margin-top:10px;" data-i18n="lyrics" disabled>Lyrics sheet (Word)</button>
+    <button class="export-btn secondary" id="lyricsBtn" style="margin-top:10px;" data-i18n="lyrics" disabled>Export as a Lyrics Sheet Doc</button>
     <div class="share-row" id="shareRow" style="display:none;">
       <button class="export-btn" id="shareBtn" data-i18n="share">Share…</button>
       <button class="export-btn secondary" id="saveBtn" data-i18n="save">Save to device</button>
@@ -250,7 +253,7 @@ const I18N = {
     settings: "Additional settings", colors: "Slide colors",
     themeDefault: "White text on black", themeInverted: "Black text on white",
     copy: "Copy song list", copied: "Song list copied.",
-    lyrics: "Lyrics sheet (Word)", lyricsBuilding: "Building lyrics sheet…",
+    lyrics: "Export as a Lyrics Sheet Doc", lyricsBuilding: "Building lyrics sheet…",
     lyricsMissing: "(Lyrics couldn't be read from the slides)",
     refresh: "Refresh master from Drive",
     masterUpdated: iso => `Master updated: ${fmtUpdated(iso)}`,
@@ -261,7 +264,7 @@ const I18N = {
     masterKept: "Couldn't reach Drive. Keeping the file you loaded.",
     masterNone: "Couldn't reach Drive. Drop your .pptx above to continue.",
     masterFromDrop: f => `Loaded ${f} from your device`,
-    lyricMode: "Lyric pictures", modeOriginal: "Original (PowerPoint)", modeText: "Editable text (Keynote, Google Slides)"
+    application: "Application", appPowerPoint: "PowerPoint", appUniversal: "Universal", exportPresentation: "Export Presentation"
   },
   ja: {
     load: "マスターファイルを読み込む", dropText: "賛美.pptx をここにドロップ、またはタップして選択",
@@ -285,7 +288,7 @@ const I18N = {
     settings: "追加設定", colors: "スライドの色",
     themeDefault: "黒背景・白文字", themeInverted: "白背景・黒文字",
     copy: "曲リストをコピー", copied: "曲リストをコピーしました。",
-    lyrics: "歌詞シート（Word）", lyricsBuilding: "歌詞シートを作成中…",
+    lyrics: "歌詞シートのDocとして書き出す", lyricsBuilding: "歌詞シートを作成中…",
     lyricsMissing: "（スライドから歌詞を読み取れませんでした）",
     refresh: "Driveから最新版を読み込む",
     masterUpdated: iso => `マスター更新日時: ${fmtUpdated(iso)}`,
@@ -296,7 +299,7 @@ const I18N = {
     masterKept: "Driveに接続できません。読み込み済みのファイルをそのまま使います。",
     masterNone: "Driveに接続できません。上の箱に賛美.pptxをドロップしてください。",
     masterFromDrop: f => `${f} を端末から読み込みました`,
-    lyricMode: "歌詞の画像", modeOriginal: "元のまま（PowerPoint）", modeText: "編集できる文字（Keynote・Googleスライド）"
+    application: "アプリケーション", appPowerPoint: "PowerPoint", appUniversal: "ユニバーサル", exportPresentation: "プレゼンテーションを書き出す"
   }
 };
 const t = (k, ...a) => { const v = I18N[LANG][k]; return typeof v === "function" ? v(...a) : v; };
@@ -640,7 +643,7 @@ function updateExportState() {
   document.getElementById("lyricsBtn").disabled = !selected.some(k => k.startsWith("song:"));
   exportBtn.textContent = selected.length === 0
     ? t("exportEmpty")
-    : t("exportN", selected.length);
+    : t("exportPresentation");
 }
 
 // ---- XML surgery: recolor ----
@@ -1304,7 +1307,7 @@ exportBtn.addEventListener("click", async () => {
     const dateStr = worshipDateInput.value ? dateInputToSlash(worshipDateInput.value) : "";
     const blob = await buildOutput(selected, dateStr);
     lastText = buildShareText(dateStr);
-    const outName = (filenameInput.value.trim() || "Set List").replace(/\.pptx$/i, "") + (lyricMode === "text" ? "-editable" : "") + ".pptx";
+    const outName = (filenameInput.value.trim() || "Set List").replace(/\.pptx$/i, "") + (lyricMode === "text" ? "-universal" : "") + ".pptx";
     const file = new File([blob], outName, { type: blob.type });
     const canShare = window.matchMedia("(pointer:coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] });
     if (canShare) {
@@ -1423,6 +1426,7 @@ async function applyMaster(buf, name, iso) {
   pickStep.style.display = "block";
   exportStep.style.display = "block";
   document.getElementById("settingsStep").style.display = "block";
+  document.getElementById("appStep").style.display = "block";
   return true;
 }
 
