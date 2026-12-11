@@ -838,8 +838,8 @@ async function convertLyricObjects(zip, slidePath, slideDoc, parser, serializer,
     const docxFile = zip.file("ppt/" + target.replace(/^\.\.\//, ""));
     if (!docxFile) continue;
     const xml = await (await JSZip.loadAsync(await docxFile.async("uint8array"))).file("word/document.xml").async("string");
-    const paras = readEmbeddedDocx(xml);
-    if (!paras.length) continue;
+    const paras = readEmbeddedDocx(xml, true);
+    if (!paras.some(segs => segsText(segs).trim())) continue;
     const szMatch = xml.match(/<w:sz w:val="(\d+)"/);
     const sz0 = szMatch ? parseInt(szMatch[1], 10) / 2 : 24;
 
@@ -866,15 +866,31 @@ async function convertLyricObjects(zip, slidePath, slideDoc, parser, serializer,
 
 function layoutLyricBoxes(paras, sz0, frame, fgHex, startId) {
   const EMU = 12700;
-  const em = ch => ch.charCodeAt(0) < 0x2E80 ? (ch === " " ? 0.3 : 0.55) : 1;   // Latin/ASCII narrower than Japanese
+  const em = ch => ch.charCodeAt(0) < 0x2E80 ? (ch === " " ? 0.35 : 0.62) : 1;   // Latin narrower than Japanese
   const emOf = t => Array.from(t).reduce((a, ch) => a + em(ch), 0);
   const lineEm = segs => segs.reduce((a, g) => a + emOf(g.t), 0);
   const frameW = frame.cx / EMU, frameH = frame.cy / EMU;
-  // keep every line inside the original frame: shrink if the widest line or the whole block would overflow
-  let S = Math.min(sz0, frameW / Math.max(1, ...paras.map(lineEm)));
-  if (frameH > 0) S = Math.min(S, frameH / (paras.length * 1.6));
-  const rs = S / 2, lineH = S * 1.6;
-  const top0 = frame.y / EMU + Math.max(0, (frameH - paras.length * lineH) / 2);
+  const base = sz0 || 24;                 // the Word file's own font size, in points
+  const AUTO_LINE = 1.3;                  // Japanese text: height of one single-spaced line, as a multiple of the font size
+
+  // Line heights and gaps in the Word file's own units (points), taken from its spacing settings
+  const sp = paras.map(segs => segs.sp || { before: 0, after: 0, line: null, rule: "auto" });
+  const lineDoc = sp.map(x => {
+    if (x.rule === "exact") return (x.line || 0) / 20;
+    const auto = base * AUTO_LINE * ((x.line || 240) / 240);
+    return x.rule === "atLeast" ? Math.max(auto, (x.line || 0) / 20) : auto;
+  });
+  const gapDoc = i => i === 0 ? 0 : (sp[i - 1].after + sp[i].before) / 20;
+  const totalDoc = lineDoc.reduce((a, b) => a + b, 0) + paras.reduce((a, _, i) => a + gapDoc(i), 0);
+  const widestDoc = Math.max(1, ...paras.map(segs => lineEm(segs) * base));
+
+  // one scale for everything, so spacing and furigana grow with the text
+  let scale = Math.min((frameW * 0.92) / widestDoc, (960 * 0.9) / widestDoc, 72 / base);
+  if (frameH > 0) scale = Math.min(scale, frameH / totalDoc);
+  const S = base * scale;                 // lyric font size on the slide, points
+  const rs = S / 2;                       // reading size: half
+
+  const top0 = frame.y / EMU + Math.max(0, (frameH - totalDoc * scale) / 2);
   const shapes = [];
   let id = startId;
   const e = v => Math.round(v * EMU);
@@ -885,10 +901,15 @@ function layoutLyricBoxes(paras, sz0, frame, fgHex, startId) {
       + `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="ja-JP" sz="${Math.round(size * 100)}" dirty="0"><a:solidFill><a:srgbClr val="${fgHex}"/></a:solidFill>`
       + `<a:latin typeface="Hiragino Sans"/><a:ea typeface="Hiragino Sans"/><a:cs typeface="Hiragino Sans"/></a:rPr><a:t>${wEsc(text)}</a:t></a:r></a:p></p:txBody></p:sp>`);
   };
+
+  let y = top0;
   paras.forEach((segs, li) => {
-    const lineTop = top0 + li * lineH;
-    const lineText = segs.map(g => g.t).join("");
-    box(`Lyric ${li + 1}`, frame.x / EMU, lineTop, frameW, lineH, lineText, S, "ctr");
+    if (li > 0) y += gapDoc(li) * scale;
+    const lineH = lineDoc[li] * scale;
+    const lineTop = y;
+    y += lineH;
+    if (!segs.length || !segsText(segs).trim()) return;   // blank line: space only
+    box(`Lyric ${li + 1}`, frame.x / EMU, lineTop, frameW, lineH, segs.map(g => g.t).join(""), S, "ctr");
     const glyphTop = lineTop + lineH - S * 1.25;          // approximate top of the kanji on this line
     let x = frame.x / EMU + (frameW - lineEm(segs) * S) / 2;
     segs.forEach(g => {
@@ -1106,7 +1127,7 @@ function wRuby(base, rt, sz) {
 const segsText = segs => segs.map(g => g.t).join("");
 
 // Lyrics stored as an embedded Word file: read its paragraphs, keeping Word's own furigana (ruby)
-function readEmbeddedDocx(xml) {
+function readEmbeddedDocx(xml, keepBlank = false) {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   const out = [];
   const body = doc.getElementsByTagNameNS(W_NS, "body")[0];
@@ -1124,8 +1145,21 @@ function readEmbeddedDocx(xml) {
   };
   for (const p of Array.from(body ? body.getElementsByTagNameNS(W_NS, "p") : [])) {
     const segs = []; walk(p, segs);
-    if (segsText(segs).trim()) out.push(segs);
+    const isBlank = !segsText(segs).trim();
+    if (isBlank && !keepBlank) continue;
+    const pPr = p.getElementsByTagNameNS(W_NS, "pPr")[0];
+    const sp = pPr ? pPr.getElementsByTagNameNS(W_NS, "spacing")[0] : null;
+    segs.sp = sp ? {
+      before: +(sp.getAttributeNS(W_NS, "before") || 0),
+      after: +(sp.getAttributeNS(W_NS, "after") || 0),
+      line: sp.getAttributeNS(W_NS, "line") ? +sp.getAttributeNS(W_NS, "line") : null,
+      rule: sp.getAttributeNS(W_NS, "lineRule") || "auto"
+    } : { before: 0, after: 0, line: null, rule: "auto" };
+    out.push(segs);
   }
+  // drop blank paragraphs at the very start and end
+  while (out.length && !segsText(out[0]).trim()) out.shift();
+  while (out.length && !segsText(out[out.length - 1]).trim()) out.pop();
   return out;
 }
 
