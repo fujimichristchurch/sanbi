@@ -186,6 +186,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         <button type="button" data-theme="default" class="active" data-i18n="themeDefault">White text on black</button>
         <button type="button" data-theme="inverted" data-i18n="themeInverted">Black text on white</button>
       </div>
+      <label class="small" data-i18n="lyricMode" style="margin-top:14px;">Lyric pictures</label>
+      <div class="seg" id="modeSeg">
+        <button type="button" data-mode="original" class="active" data-i18n="modeOriginal">Original (PowerPoint)</button>
+        <button type="button" data-mode="text" data-i18n="modeText">Editable text (Keynote, Google Slides)</button>
+      </div>
     </div>
   </details>
 
@@ -255,7 +260,8 @@ const I18N = {
     masterOffline: iso => `Couldn't reach Drive. Using the saved copy from ${fmtUpdated(iso)}.`,
     masterKept: "Couldn't reach Drive. Keeping the file you loaded.",
     masterNone: "Couldn't reach Drive. Drop your .pptx above to continue.",
-    masterFromDrop: f => `Loaded ${f} from your device`
+    masterFromDrop: f => `Loaded ${f} from your device`,
+    lyricMode: "Lyric pictures", modeOriginal: "Original (PowerPoint)", modeText: "Editable text (Keynote, Google Slides)"
   },
   ja: {
     load: "マスターファイルを読み込む", dropText: "賛美.pptx をここにドロップ、またはタップして選択",
@@ -289,7 +295,8 @@ const I18N = {
     masterOffline: iso => `Driveに接続できません。保存済みの版（${fmtUpdated(iso)}）を使っています。`,
     masterKept: "Driveに接続できません。読み込み済みのファイルをそのまま使います。",
     masterNone: "Driveに接続できません。上の箱に賛美.pptxをドロップしてください。",
-    masterFromDrop: f => `${f} を端末から読み込みました`
+    masterFromDrop: f => `${f} を端末から読み込みました`,
+    lyricMode: "歌詞の画像", modeOriginal: "元のまま（PowerPoint）", modeText: "編集できる文字（Keynote・Googleスライド）"
   }
 };
 const t = (k, ...a) => { const v = I18N[LANG][k]; return typeof v === "function" ? v(...a) : v; };
@@ -806,6 +813,96 @@ async function removeOrphanParts(zip) {
   }
 }
 
+// ---- Editable lyrics: rebuild each Word-object lyric as plain text boxes, readings above the kanji ----
+// Each lyric line is one text box; each reading is a half-size box centred over its kanji.
+// Positions come from character widths (Japanese characters are full-width, so this lines up in most fonts).
+async function convertLyricObjects(zip, slidePath, slideDoc, parser, serializer, fgHex) {
+  const frames = Array.from(slideDoc.getElementsByTagNameNS(P_NS, "graphicFrame"))
+    .filter(gf => gf.getElementsByTagNameNS(P_NS, "oleObj").length);
+  if (!frames.length) return;
+  const relPath = slidePath.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels";
+  const relFile = zip.file(relPath);
+  if (!relFile) return;
+  const relsDoc = parser.parseFromString(await relFile.async("string"), "application/xml");
+  const relById = {};
+  Array.from(relsDoc.getElementsByTagName("Relationship")).forEach(r => { relById[r.getAttribute("Id")] = r; });
+  const spTree = slideDoc.getElementsByTagNameNS(P_NS, "spTree")[0];
+  let nextId = Math.max(1, ...Array.from(slideDoc.getElementsByTagNameNS(P_NS, "cNvPr")).map(e => +e.getAttribute("id") || 0)) + 1;
+  let changed = false;
+
+  for (const gf of frames) {
+    const oleEl = gf.getElementsByTagNameNS(P_NS, "oleObj")[0];
+    const rel = relById[oleEl.getAttributeNS(R_NS, "id")];
+    const target = rel ? rel.getAttribute("Target") : "";
+    if (!/\.docx$/i.test(target)) continue;          // pictures with no readable text are left as they are
+    const docxFile = zip.file("ppt/" + target.replace(/^\.\.\//, ""));
+    if (!docxFile) continue;
+    const xml = await (await JSZip.loadAsync(await docxFile.async("uint8array"))).file("word/document.xml").async("string");
+    const paras = readEmbeddedDocx(xml);
+    if (!paras.length) continue;
+    const szMatch = xml.match(/<w:sz w:val="(\d+)"/);
+    const sz0 = szMatch ? parseInt(szMatch[1], 10) / 2 : 24;
+
+    const xfrm = gf.getElementsByTagNameNS(P_NS, "xfrm")[0];
+    const off = xfrm.getElementsByTagNameNS(A_NS, "off")[0], ext = xfrm.getElementsByTagNameNS(A_NS, "ext")[0];
+    const frame = { x: +off.getAttribute("x"), y: +off.getAttribute("y"), cx: +ext.getAttribute("cx"), cy: +ext.getAttribute("cy") };
+
+    // remove the object and the relationships only it used (the object itself and its preview picture)
+    const usedIds = new Set();
+    Array.from(gf.getElementsByTagName("*")).forEach(el => {
+      for (const a of Array.from(el.attributes)) if (a.namespaceURI === R_NS && relById[a.value]) usedIds.add(a.value);
+    });
+    gf.parentNode.removeChild(gf);
+    usedIds.forEach(id => { relById[id].parentNode.removeChild(relById[id]); });
+
+    const laid = layoutLyricBoxes(paras, sz0, frame, fgHex, nextId);
+    nextId = laid.nextId;
+    const frag = parser.parseFromString(`<root xmlns:p="${P_NS}" xmlns:a="${A_NS}">${laid.shapes.join("")}</root>`, "application/xml");
+    Array.from(frag.documentElement.childNodes).forEach(n => spTree.appendChild(slideDoc.importNode(n, true)));
+    changed = true;
+  }
+  if (changed) zip.file(relPath, serializer.serializeToString(relsDoc));
+}
+
+function layoutLyricBoxes(paras, sz0, frame, fgHex, startId) {
+  const EMU = 12700;
+  const em = ch => ch.charCodeAt(0) < 0x2E80 ? (ch === " " ? 0.3 : 0.55) : 1;   // Latin/ASCII narrower than Japanese
+  const emOf = t => Array.from(t).reduce((a, ch) => a + em(ch), 0);
+  const lineEm = segs => segs.reduce((a, g) => a + emOf(g.t), 0);
+  const frameW = frame.cx / EMU, frameH = frame.cy / EMU;
+  // keep every line inside the original frame: shrink if the widest line or the whole block would overflow
+  let S = Math.min(sz0, frameW / Math.max(1, ...paras.map(lineEm)));
+  if (frameH > 0) S = Math.min(S, frameH / (paras.length * 1.6));
+  const rs = S / 2, lineH = S * 1.6;
+  const top0 = frame.y / EMU + Math.max(0, (frameH - paras.length * lineH) / 2);
+  const shapes = [];
+  let id = startId;
+  const e = v => Math.round(v * EMU);
+  const box = (name, x, y, w, h, text, size, algn) => {
+    shapes.push(`<p:sp><p:nvSpPr><p:cNvPr id="${id++}" name="${name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>`
+      + `<p:spPr><a:xfrm><a:off x="${e(x)}" y="${e(y)}"/><a:ext cx="${e(w)}" cy="${e(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`
+      + `<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="b"><a:noAutofit/></a:bodyPr><a:lstStyle/>`
+      + `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="ja-JP" sz="${Math.round(size * 100)}" dirty="0"><a:solidFill><a:srgbClr val="${fgHex}"/></a:solidFill>`
+      + `<a:latin typeface="Hiragino Sans"/><a:ea typeface="Hiragino Sans"/><a:cs typeface="Hiragino Sans"/></a:rPr><a:t>${wEsc(text)}</a:t></a:r></a:p></p:txBody></p:sp>`);
+  };
+  paras.forEach((segs, li) => {
+    const lineTop = top0 + li * lineH;
+    const lineText = segs.map(g => g.t).join("");
+    box(`Lyric ${li + 1}`, frame.x / EMU, lineTop, frameW, lineH, lineText, S, "ctr");
+    const glyphTop = lineTop + lineH - S * 1.25;          // approximate top of the kanji on this line
+    let x = frame.x / EMU + (frameW - lineEm(segs) * S) / 2;
+    segs.forEach(g => {
+      const baseW = emOf(g.t) * S;
+      if (g.r) {
+        const readW = Math.max(baseW, Array.from(g.r).length * rs) + rs;
+        box("Reading", x + baseW / 2 - readW / 2, glyphTop - rs * 1.3, readW, rs * 1.3, g.r, rs, "ctr");
+      }
+      x += baseW;
+    });
+  });
+  return { shapes, nextId: id };
+}
+
 async function buildOutput(itemKeys, dateStr) {
   const zip = await JSZip.loadAsync(masterBuffer);
   const parser = new DOMParser();
@@ -913,6 +1010,7 @@ async function buildOutput(itemKeys, dateStr) {
     const slideDoc = parser.parseFromString(slideXml, "application/xml");
     forceSlideBlackWhite(slideDoc, ...(slideTheme === "inverted" ? ["FFFFFF", "000000"] : ["000000", "FFFFFF"]));
     replaceDatePlaceholder(slideDoc, dateStr);
+    if (lyricMode === "text") await convertLyricObjects(zip, slidePath, slideDoc, parser, serializer, slideTheme === "inverted" ? "000000" : "FFFFFF");
     zip.file(slidePath, serializer.serializeToString(slideDoc));
 
     if (slideTheme === "inverted") {
@@ -941,6 +1039,11 @@ async function buildOutput(itemKeys, dateStr) {
 }
 
 let slideTheme = "default";
+let lyricMode = "original";  // "original" keeps the Word objects; "text" rebuilds them as editable text boxes
+document.querySelectorAll("#modeSeg button").forEach(b => b.addEventListener("click", () => {
+  lyricMode = b.dataset.mode;
+  document.querySelectorAll("#modeSeg button").forEach(x => x.classList.toggle("active", x === b));
+}));
 document.querySelectorAll("#themeSeg button").forEach(b => b.addEventListener("click", () => {
   slideTheme = b.dataset.theme;
   document.querySelectorAll("#themeSeg button").forEach(x => x.classList.toggle("active", x === b));
@@ -1167,7 +1270,7 @@ exportBtn.addEventListener("click", async () => {
     const dateStr = worshipDateInput.value ? dateInputToSlash(worshipDateInput.value) : "";
     const blob = await buildOutput(selected, dateStr);
     lastText = buildShareText(dateStr);
-    const outName = (filenameInput.value.trim() || "Set List").replace(/\.pptx$/i, "") + ".pptx";
+    const outName = (filenameInput.value.trim() || "Set List").replace(/\.pptx$/i, "") + (lyricMode === "text" ? "-editable" : "") + ".pptx";
     const file = new File([blob], outName, { type: blob.type });
     const canShare = window.matchMedia("(pointer:coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] });
     if (canShare) {
